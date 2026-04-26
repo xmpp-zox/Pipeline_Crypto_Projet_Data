@@ -1,0 +1,471 @@
+\documentclass[12pt,a4paper]{article}
+
+% ============================================================
+% Packages
+% ============================================================
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{geometry}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, backgrounds}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{tocloft}
+
+\geometry{margin=2.5cm}
+
+% ============================================================
+% Style
+% ============================================================
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!70!black,
+    urlcolor=blue!70!black,
+    citecolor=blue!70!black,
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small Rapport Technique — Pipeline Crypto}
+\fancyhead[R]{\small \thepage}
+\fancyfoot[C]{\small Pipeline Data Engineering End-to-End}
+
+\definecolor{bronze}{HTML}{CD7F32}
+\definecolor{silver}{HTML}{808080}
+\definecolor{gold}{HTML}{DAA520}
+\definecolor{codegreen}{HTML}{2E7D32}
+\definecolor{codegray}{HTML}{666666}
+\definecolor{codebg}{HTML}{F5F5F5}
+
+\lstset{
+    backgroundcolor=\color{codebg},
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{codegray},
+    keywordstyle=\color{blue!70!black},
+    commentstyle=\color{codegreen},
+    stringstyle=\color{red!70!black},
+}
+
+% ============================================================
+% Page de garde
+% ============================================================
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    \vspace*{2cm}
+    
+    {\Huge\bfseries Rapport Technique}\\[0.5cm]
+    {\LARGE Pipeline Data Engineering End-to-End}\\[0.3cm]
+    {\Large Suivi du Marché des Crypto-Monnaies}
+    
+    \vspace{2cm}
+    
+    \rule{\textwidth}{1pt}
+    
+    \vspace{1.5cm}
+    
+    {\large
+    \begin{tabular}{ll}
+        \textbf{Projet}      & Pipeline ETL Crypto-Monnaies \\[0.3cm]
+        \textbf{Technologies} & Python, Kafka, Airflow, PostgreSQL, Streamlit \\[0.3cm]
+        \textbf{Date}         & Avril 2026 \\
+    \end{tabular}
+    }
+    
+    \vspace{2cm}
+    
+    \rule{\textwidth}{1pt}
+    
+    \vfill
+    
+    {\large Projet Data Engineering}
+\end{titlepage}
+
+% ============================================================
+% Table des matières
+% ============================================================
+\tableofcontents
+\newpage
+
+% ============================================================
+% 1. Contexte et sources de données
+% ============================================================
+\section{Contexte et sources de données}
+
+\subsection{Contexte du projet}
+
+Le marché des crypto-monnaies représente un écosystème financier en constante évolution, caractérisé par une forte volatilité et un volume d'échanges conséquent opérant 24 heures sur 24, 7 jours sur 7. Cette dynamique génère un flux massif de données qui nécessite une infrastructure robuste pour être collecté, traité et analysé efficacement.
+
+Ce projet vise à concevoir et déployer un \textbf{pipeline Data Engineering complet (end-to-end)} permettant de suivre en temps réel et en batch le marché des crypto-monnaies. L'objectif final est de fournir à un analyste ou investisseur un tableau de bord interactif présentant des indicateurs clés~: prix moyens, volatilité, signaux d'achat/vente et identification des meilleures et pires performances du marché.
+
+\subsection{Sources de données}
+
+Le pipeline exploite \textbf{deux sources de données distinctes}, chacune répondant à un besoin spécifique~:
+
+\begin{table}[H]
+\centering
+\caption{Sources de données utilisées}
+\begin{tabular}{@{}llll@{}}
+\toprule
+\textbf{Source} & \textbf{Type} & \textbf{Fréquence} & \textbf{Données} \\
+\midrule
+CoinGecko API & REST (Batch) & Toutes les heures & Top 50 cryptos : prix, market cap, \\
+              &              &                    & volume, variation 24h \\[0.2cm]
+CoinCap WebSocket & WebSocket (Streaming) & Temps réel & Prix en direct pour 10 cryptos \\
+                  &                       &            & principales \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Source 1 — CoinGecko API} (\texttt{/api/v3/coins/markets})~: API REST gratuite sans clé d'authentification, retournant les données de marché des 50 premières crypto-monnaies classées par capitalisation. Les champs récupérés incluent~: identifiant, symbole, nom, prix courant, capitalisation boursière, rang, volume total sur 24h, prix haut/bas sur 24h, variation de prix sur 24h, offre en circulation, ATH (All-Time High) et ATL (All-Time Low).
+
+\textbf{Source 2 — CoinCap WebSocket} (\texttt{wss://ws.coincap.io/prices})~: Flux WebSocket fournissant les prix en temps réel sans limitation de débit. Le flux est configuré pour suivre 10 crypto-monnaies majeures~: Bitcoin, Ethereum, Dogecoin, Cardano, Solana, Ripple, Polkadot, Litecoin, Chainlink et Avalanche.
+
+% ============================================================
+% 2. Justification de l'architecture data et du stack
+% ============================================================
+\section{Justification de l'architecture data et du stack}
+
+\subsection{Architecture data : Medallion (Bronze / Silver / Gold)}
+
+L'architecture retenue est le modèle \textbf{Medallion} à trois couches, implémenté via des schémas PostgreSQL distincts~:
+
+\begin{itemize}[leftmargin=2cm]
+    \item[\textbf{Bronze}] \textcolor{bronze}{\textbf{Schéma \texttt{raw}}} — Données brutes telles que reçues des APIs. Aucune transformation appliquée. Sert de zone d'atterrissage et d'historisation complète.
+    \item[\textbf{Silver}] \textcolor{silver}{\textbf{Schéma \texttt{staging}}} — Données nettoyées~: suppression des doublons, gestion des valeurs nulles, normalisation des formats. Prêtes pour l'analyse.
+    \item[\textbf{Gold}] \textcolor{gold}{\textbf{Schéma \texttt{analytics}}} — Données agrégées et enrichies~: résumés journaliers, moyennes mobiles, signaux de trading, top movers. Consommées directement par le dashboard.
+\end{itemize}
+
+\textbf{Justification}~: Cette architecture offre une séparation claire des responsabilités, permet le retraitement des données à partir de la couche brute en cas d'erreur, et garantit que les données présentées dans le dashboard sont passées par un processus de validation rigoureux.
+
+\subsection{Stack technologique}
+
+\begin{table}[H]
+\centering
+\caption{Choix technologiques et justifications}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Composant} & \textbf{Technologie} & \textbf{Justification} \\
+\midrule
+Ingestion batch & Python + Requests & Léger, adapté aux API REST, écosystème riche \\
+Ingestion streaming & WebSocket + Kafka & Standard industrie pour le streaming, \\
+                    &                   & découplage producteur/consommateur \\
+Message broker & Apache Kafka & Haute disponibilité, tolérance aux pannes, \\
+               &              & support du replay des messages \\
+Stockage & PostgreSQL & SGBD robuste, supporte les schémas,  \\
+         &            & gratuit et largement documenté \\
+Transformation & SQL + Pandas & SQL pour les opérations en base, Pandas \\
+               &              & pour les fonctions pures testables \\
+Orchestration & Apache Airflow & Référence pour l'orchestration, DAG visuel, \\
+              &                & gestion native des dépendances et du retry \\
+Visualisation & Streamlit + Plotly & Développement rapide, interactif, \\
+              &                    & déploiement simplifié \\
+Conteneurisation & Docker Compose & Reproductibilité, isolation des services, \\
+                 &                & déploiement en une commande \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Cohérence du stack}~: L'ensemble des technologies est open-source, fonctionne dans des conteneurs Docker, et couvre toutes les étapes de la chaîne de valeur des données. Le choix de PostgreSQL comme data warehouse unique (plutôt qu'un service cloud) simplifie le déploiement local tout en offrant les fonctionnalités nécessaires (schémas, window functions, upsert via \texttt{ON CONFLICT}).
+
+% ============================================================
+% 3. Schéma du pipeline annoté
+% ============================================================
+\section{Schéma du pipeline annoté}
+
+\subsection{Architecture globale}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=1.2cm and 2cm,
+    source/.style={rectangle, draw, fill=blue!15, text width=3cm, text centered, minimum height=1.2cm, rounded corners=3pt, font=\small},
+    process/.style={rectangle, draw, fill=orange!15, text width=3cm, text centered, minimum height=1.2cm, rounded corners=3pt, font=\small},
+    storage/.style={cylinder, draw, fill=green!15, text width=2.5cm, text centered, minimum height=1.2cm, shape border rotate=90, aspect=0.2, font=\small},
+    output/.style={rectangle, draw, fill=purple!15, text width=3cm, text centered, minimum height=1.2cm, rounded corners=3pt, font=\small},
+    arrow/.style={-{Stealth[length=3mm]}, thick},
+]
+
+% Sources
+\node[source] (cg) {CoinGecko API\\{\scriptsize (Batch, @hourly)}};
+\node[source, below=of cg] (cc) {CoinCap WS\\{\scriptsize (Streaming, réel)}};
+
+% Processing
+\node[process, right=of cg] (airflow) {Apache Airflow\\{\scriptsize Orchestration}};
+\node[process, right=of cc] (kafka) {Apache Kafka\\{\scriptsize Topic: crypto\_prices}};
+
+% Storage
+\node[storage, right=3cm of airflow, yshift=-1cm] (pg) {PostgreSQL\\{\scriptsize Bronze/Silver/Gold}};
+
+% Consumer
+\node[process, right=of kafka, yshift=0cm] (consumer) {Kafka Consumer\\{\scriptsize Batch insert}};
+
+% Output
+\node[output, right=3cm of pg] (dash) {Streamlit\\{\scriptsize Dashboard}};
+
+% Arrows
+\draw[arrow] (cg) -- (airflow);
+\draw[arrow] (cc) -- (kafka);
+\draw[arrow] (airflow) -- (pg);
+\draw[arrow] (kafka) -- (consumer);
+\draw[arrow] (consumer) -- (pg);
+\draw[arrow] (pg) -- (dash);
+
+% Annotations
+\node[above=0.15cm of airflow, font=\scriptsize\itshape, text=gray] {ETL planifié};
+\node[below=0.15cm of kafka, font=\scriptsize\itshape, text=gray] {Flux temps réel};
+\node[below=0.15cm of pg, font=\scriptsize\itshape, text=gray] {Data Warehouse};
+
+\end{tikzpicture}
+\caption{Architecture globale du pipeline}
+\end{figure}
+
+\subsection{DAG Airflow — Dépendances entre tâches}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=1cm and 2.5cm,
+    task/.style={rectangle, draw, fill=blue!10, text width=3.5cm, text centered, minimum height=0.9cm, rounded corners=2pt, font=\small},
+    arrow/.style={-{Stealth[length=2.5mm]}, thick, blue!60!black},
+]
+
+\node[task] (ingest) {1. ingest\_coingecko\\{\scriptsize Ingestion batch}};
+\node[task, right=of ingest] (clean) {2. clean\_market\_data\\{\scriptsize Nettoyage}};
+\node[task, right=of clean, yshift=0.8cm] (agg) {3. aggregate\_daily\\{\scriptsize Agrégation}};
+\node[task, right=of clean, yshift=-0.8cm] (movers) {4. identify\_top\_movers\\{\scriptsize Top Movers}};
+\node[task, right=of agg] (ma) {5. calculate\_MA\\{\scriptsize Moyennes mobiles}};
+
+\draw[arrow] (ingest) -- (clean);
+\draw[arrow] (clean) -- (agg);
+\draw[arrow] (clean) -- (movers);
+\draw[arrow] (agg) -- (ma);
+
+\end{tikzpicture}
+\caption{Graphe de dépendances du DAG Airflow (exécution horaire)}
+\end{figure}
+
+Le DAG s'exécute toutes les heures (\texttt{@hourly}). L'ingestion est le point d'entrée, suivie du nettoyage. L'agrégation et l'identification des top movers s'exécutent en parallèle après le nettoyage. Le calcul des moyennes mobiles dépend de l'agrégation.
+
+\subsection{Flux streaming (Kafka)}
+
+Le flux streaming opère en parallèle et indépendamment du DAG Airflow~:
+
+\begin{enumerate}
+    \item Le \textbf{producteur Kafka} se connecte au WebSocket CoinCap et publie chaque mise à jour de prix dans le topic \texttt{crypto\_prices}.
+    \item Le \textbf{consommateur Kafka} lit les messages par batch de 100 et les insère dans la table \texttt{raw.coincap\_realtime\_prices}.
+    \item Le dashboard Streamlit lit directement ces données pour l'onglet « Prix temps réel ».
+\end{enumerate}
+
+% ============================================================
+% 4. Transformations principales
+% ============================================================
+\section{Transformations principales réalisées}
+
+Le pipeline implémente \textbf{quatre transformations métier} documentées, exécutées séquentiellement par le DAG Airflow~:
+
+\subsection{Transformation 1 — Nettoyage (Bronze → Silver)}
+
+Objectif~: garantir la qualité et la cohérence des données brutes avant analyse.
+
+\begin{itemize}
+    \item \textbf{Suppression des valeurs invalides}~: les lignes avec un prix null, négatif ou un timestamp manquant sont exclues.
+    \item \textbf{Dédoublonnage}~: utilisation de \texttt{DISTINCT ON (coin\_id, last\_updated)} pour éliminer les enregistrements dupliqués.
+    \item \textbf{Normalisation}~: les symboles sont convertis en minuscule (\texttt{LOWER}), les noms sont nettoyés (\texttt{TRIM}).
+    \item \textbf{Imputation}~: les valeurs manquantes pour market\_cap, total\_volume et price\_change sont remplacées par 0 via \texttt{COALESCE}.
+    \item \textbf{Gestion des conflits}~: la clause \texttt{ON CONFLICT DO NOTHING} évite les erreurs lors des réexécutions.
+\end{itemize}
+
+\subsection{Transformation 2 — Agrégation journalière (Silver → Gold)}
+
+Objectif~: produire des résumés quotidiens par crypto-monnaie.
+
+\begin{itemize}
+    \item \textbf{Prix moyen, minimum et maximum} par jour et par crypto.
+    \item \textbf{Volume moyen journalier} des échanges.
+    \item \textbf{Volatilité intra-journalière}~: calculée comme $\frac{(\text{prix max} - \text{prix min})}{\text{prix moyen}} \times 100$, exprimée en pourcentage.
+    \item \textbf{Nombre d'enregistrements} par jour (indicateur de la fréquence d'ingestion effective).
+    \item \textbf{Upsert}~: la clause \texttt{ON CONFLICT DO UPDATE} permet de recalculer les agrégats à chaque exécution.
+\end{itemize}
+
+\subsection{Transformation 3 — Moyennes mobiles et signaux (Gold → Gold)}
+
+Objectif~: enrichir les données avec des indicateurs techniques de trading.
+
+\begin{itemize}
+    \item \textbf{MA7} (Moyenne Mobile 7 jours)~: calculée via une window function SQL avec une fenêtre glissante de 7 lignes.
+    \item \textbf{MA30} (Moyenne Mobile 30 jours)~: même principe avec une fenêtre de 30 lignes.
+    \item \textbf{Signaux de trading}~:
+    \begin{itemize}
+        \item \texttt{BUY}~: lorsque MA7 > MA30 (tendance haussière à court terme)
+        \item \texttt{SELL}~: lorsque MA7 < MA30 (tendance baissière à court terme)
+        \item \texttt{HOLD}~: lorsque MA7 = MA30 (stabilité)
+    \end{itemize}
+\end{itemize}
+
+Le calcul utilise les \textbf{window functions SQL} (\texttt{PARTITION BY coin\_id ORDER BY date ROWS BETWEEN N PRECEDING AND CURRENT ROW}), ce qui est plus performant qu'un traitement en mémoire avec Pandas.
+
+\subsection{Transformation 4 — Top Movers (Silver → Gold)}
+
+Objectif~: identifier les crypto-monnaies ayant les meilleures et pires performances sur 24 heures.
+
+\begin{itemize}
+    \item Sélection du dernier enregistrement par crypto (\texttt{DISTINCT ON}).
+    \item Classement par \texttt{price\_change\_percentage\_24h} croissant et décroissant via \texttt{ROW\_NUMBER()}.
+    \item Extraction des \textbf{5 meilleurs gainers} et \textbf{5 pires losers}.
+    \item Réinitialisation quotidienne (\texttt{DELETE} des anciens résultats du jour).
+\end{itemize}
+
+% ============================================================
+% 5. Qualité et robustesse
+% ============================================================
+\section{Qualité et robustesse}
+
+\subsection{Logs structurés}
+
+Le système utilise un \textbf{logger structuré au format JSON}, implémenté via un formateur personnalisé. Chaque log contient~:
+
+\begin{itemize}
+    \item Timestamp UTC au format ISO 8601
+    \item Niveau de log (INFO, ERROR, WARNING)
+    \item Nom du logger (identifiant du module)
+    \item Message descriptif
+    \item Champs personnalisés (nombre de lignes insérées, numéro de tentative, etc.)
+\end{itemize}
+
+Exemple de sortie~:
+\begin{lstlisting}
+{"timestamp": "2026-04-05T14:30:00", "level": "INFO",
+ "logger": "coingecko_batch",
+ "message": "Donnees recuperees avec succes", "num_coins": 50}
+\end{lstlisting}
+
+\subsection{Mécanisme de retry}
+
+Un \textbf{retry exponentiel} est implémenté sur deux étapes critiques~:
+
+\begin{itemize}
+    \item \textbf{Ingestion CoinGecko}~: 3 tentatives avec délai exponentiel (2s, 4s, 8s). En cas d'échec après les 3 tentatives, une exception est levée et l'erreur est loguée.
+    \item \textbf{Connexion Kafka} (producteur et consommateur)~: 5 tentatives avec délai fixe de 5 secondes entre chaque tentative.
+    \item \textbf{Reconnexion WebSocket}~: reconnexion automatique en cas de coupure de la connexion CoinCap, avec un délai de 5 secondes.
+\end{itemize}
+
+De plus, Airflow est configuré avec 2 \textbf{retries automatiques} sur chaque tâche du DAG, avec un délai de 2 minutes entre les tentatives.
+
+\subsection{Tests}
+
+Le projet comprend \textbf{17 tests} répartis en deux catégories~:
+
+\begin{table}[H]
+\centering
+\caption{Répartition des tests}
+\begin{tabular}{@{}llr@{}}
+\toprule
+\textbf{Fichier} & \textbf{Type} & \textbf{Nombre} \\
+\midrule
+\texttt{test\_transformations.py} & Tests unitaires & 10 \\
+\texttt{test\_data\_quality.py} & Tests qualité données & 7 \\
+\midrule
+\textbf{Total} & & \textbf{17} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Les tests unitaires vérifient le comportement des fonctions pures de transformation (nettoyage, agrégation, moyennes mobiles, top movers) sans nécessiter de connexion à la base de données.
+
+Les tests de qualité des données vérifient les invariants attendus~: absence de nulls sur les champs critiques, positivité des prix, absence de doublons, complétude du schéma, et bornes raisonnables sur les variations de prix.
+
+% ============================================================
+% 6. Difficultés rencontrées et solutions
+% ============================================================
+\section{Difficultés rencontrées et solutions apportées}
+
+\subsection{Paramétrage SQL des intervalles de temps}
+
+\textbf{Problème}~: L'utilisation de \texttt{\%s} dans une chaîne SQL littérale (\texttt{INTERVAL '\%s days'}) n'est pas substituée par psycopg2, ce qui provoque une erreur PostgreSQL.
+
+\textbf{Solution}~: Réécriture de la requête en utilisant la multiplication d'intervalles~: \texttt{CURRENT\_DATE - \%s * INTERVAL '1 day'}, où \texttt{\%s} est passé comme paramètre entier.
+
+\subsection{Initialisation de la base de données}
+
+\textbf{Problème}~: Le script \texttt{init\_db.sh} échouait car la première commande \texttt{psql} tentait de se connecter à une base de données inexistante (nom par défaut = nom d'utilisateur).
+
+\textbf{Solution}~: Ajout du paramètre \texttt{--dbname postgres} pour se connecter à la base par défaut avant de créer la base \texttt{airflow\_db}.
+
+\subsection{Encodage des fichiers shell sous Windows}
+
+\textbf{Problème}~: Les fichiers \texttt{.sh} créés sous Windows utilisent des fins de ligne CRLF (\texttt{\textbackslash r\textbackslash n}), incompatibles avec les conteneurs Linux, provoquant des erreurs \texttt{/bin/bash\^{}M: bad interpreter}.
+
+\textbf{Solution}~: Conversion automatique des fins de ligne en LF (\texttt{\textbackslash n}) avant l'intégration dans Docker.
+
+\subsection{Fuites de connexions PostgreSQL}
+
+\textbf{Problème}~: Les fonctions d'insertion et de transformation n'utilisaient pas de gestion d'erreurs sur les connexions, ce qui pouvait entraîner des fuites de connexions en cas d'exception.
+
+\textbf{Solution}~: Encapsulation de toutes les opérations de base de données dans des blocs \texttt{try/finally} garantissant la fermeture de la connexion même en cas d'erreur.
+
+\subsection{Boucle infinie dans le dashboard}
+
+\textbf{Problème}~: La fonctionnalité de rafraîchissement automatique du dashboard Streamlit provoquait une boucle infinie car \texttt{st.rerun()} était appelé immédiatement sans délai.
+
+\textbf{Solution}~: Ajout d'un \texttt{time.sleep(30)} avant l'appel à \texttt{st.rerun()} pour respecter l'intervalle de 30 secondes annoncé.
+
+% ============================================================
+% 7. Limites et perspectives
+% ============================================================
+\section{Limites et perspectives d'amélioration}
+
+\subsection{Limites actuelles}
+
+\begin{enumerate}
+    \item \textbf{Volumétrie limitée}~: PostgreSQL en tant que data warehouse fonctionne bien pour la taille actuelle des données (50 cryptos, ingestion horaire), mais ne serait pas adapté à une montée en charge importante (milliers de cryptos, ingestion par seconde).
+    
+    \item \textbf{API CoinGecko}~: La version gratuite est limitée en termes de débit (30 requêtes/minute). En cas de besoin de données plus granulaires, une clé API payante serait nécessaire.
+    
+    \item \textbf{Signaux de trading simplifiés}~: Les signaux BUY/SELL/HOLD basés sur le croisement MA7/MA30 sont des indicateurs basiques. Ils ne constituent pas des recommandations d'investissement et ne prennent pas en compte d'autres facteurs (RSI, MACD, analyse fondamentale).
+    
+    \item \textbf{Pas de monitoring dédié}~: Le système repose sur les logs structurés et l'interface Airflow, mais ne dispose pas d'un système d'alerting automatique (ex~: Grafana + Prometheus).
+    
+    \item \textbf{Déploiement local uniquement}~: Le pipeline fonctionne via Docker Compose en local. Le déploiement sur un service cloud nécessiterait une adaptation (variables d'environnement, volumes persistants, DNS).
+\end{enumerate}
+
+\subsection{Perspectives d'amélioration}
+
+\begin{enumerate}
+    \item \textbf{Migration vers un Lakehouse}~: Adopter Delta Lake ou Apache Iceberg pour gérer efficacement le versioning des données, les transactions ACID et les schémas évolutifs.
+    
+    \item \textbf{Ajout de sources}~: Intégrer des données de sentiment (Twitter/X, Reddit) ou des données on-chain (nombre de transactions, adresses actives) pour enrichir l'analyse.
+    
+    \item \textbf{Machine Learning}~: Entraîner un modèle de prédiction de prix à court terme en utilisant les données historiques collectées, et l'intégrer au dashboard.
+    
+    \item \textbf{Monitoring avancé}~: Déployer Grafana + Prometheus pour visualiser les métriques du pipeline (latence, taux d'erreur, nombre de messages Kafka traités).
+    
+    \item \textbf{Tests d'intégration}~: Ajouter des tests end-to-end avec un conteneur PostgreSQL de test pour valider le pipeline complet.
+    
+    \item \textbf{Déploiement cloud}~: Migrer vers AWS (ECS/EKS) ou GCP (Cloud Run) avec Terraform/Pulumi pour un déploiement reproductible en production.
+\end{enumerate}
+
+% ============================================================
+% 8. Conclusion
+% ============================================================
+\section{Conclusion}
+
+Ce projet démontre la conception et la mise en œuvre d'un pipeline Data Engineering complet, couvrant l'ensemble de la chaîne de valeur des données~: de l'ingestion multi-sources (batch et streaming) au stockage structuré en couches (architecture Medallion), en passant par des transformations métier documentées et une restitution visuelle interactive.
+
+L'architecture proposée est cohérente avec le cas d'usage~: le suivi du marché crypto nécessite à la fois des données actualisées fréquemment (batch horaire) et des prix en temps réel (streaming Kafka). Le choix de technologies open-source et conteneurisées garantit la reproductibilité et la portabilité du pipeline.
+
+Les 17 tests automatisés, les logs structurés et les mécanismes de retry assurent un niveau de robustesse adapté à un contexte de production. Les perspectives d'amélioration identifiées tracent une feuille de route réaliste pour faire évoluer le système vers une solution plus complète et plus scalable.
+
+\end{document}
